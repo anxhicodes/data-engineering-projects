@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "analytics-warehouse-pipeline"
-version = "0.1.0"
+version = "1.0.0"
 description = "Multi-layer Bronze/Silver/Gold analytics warehouse pipeline with automated data quality checks, quarantine tracking, and SQLite/PostgreSQL support."
 readme = "README.md"
 requires-python = ">=3.11"

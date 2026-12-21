@@ -175,6 +175,33 @@ class DatabaseManager:
                 record_hash TEXT NOT NULL
             )
             """,
+            f"""
+            CREATE TABLE IF NOT EXISTS silver_customer_history (
+                history_id {auto_pk},
+                customer_id TEXT NOT NULL,
+                email TEXT NOT NULL,
+                full_name TEXT NOT NULL,
+                country TEXT NOT NULL,
+                signup_date TEXT NOT NULL,
+                segment_hint TEXT NOT NULL,
+                attribute_hash TEXT NOT NULL,
+                valid_from TEXT NOT NULL,
+                valid_to TEXT,
+                is_current INTEGER NOT NULL,
+                run_id TEXT NOT NULL,
+                record_hash TEXT NOT NULL
+            )
+            """,
+            """
+            CREATE TABLE IF NOT EXISTS warehouse_watermarks (
+                entity_name TEXT PRIMARY KEY,
+                last_ingested_at TEXT NOT NULL,
+                last_event_timestamp TEXT NOT NULL,
+                last_run_id TEXT NOT NULL,
+                records_processed INTEGER NOT NULL DEFAULT 0,
+                updated_at TEXT NOT NULL
+            )
+            """,
             """
             CREATE TABLE IF NOT EXISTS silver_orders (
                 order_id TEXT PRIMARY KEY,

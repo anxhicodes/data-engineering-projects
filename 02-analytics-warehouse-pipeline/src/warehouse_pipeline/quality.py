@@ -209,6 +209,56 @@ def run_quality_checks(db: DatabaseManager, *, run_id: str) -> QualityReport:
             )
         )
 
+        scd_current = int(
+            (
+                db.fetch_one(
+                    conn,
+                    "SELECT COUNT(*) AS cnt FROM silver_customer_history WHERE is_current = 1",
+                )
+                or {"cnt": 0}
+            )["cnt"]
+        )
+        scd_multi_active = int(
+            (
+                db.fetch_one(
+                    conn,
+                    """
+                    SELECT COUNT(*) AS cnt
+                    FROM (
+                        SELECT customer_id
+                        FROM silver_customer_history
+                        WHERE is_current = 1
+                        GROUP BY customer_id
+                        HAVING COUNT(*) > 1
+                    ) AS dupes
+                    """,
+                )
+                or {"cnt": 0}
+            )["cnt"]
+        )
+        results.append(
+            QualityCheckResult(
+                check_name="silver_customer_history_current_sync",
+                layer="silver",
+                passed=(scd_current == silver_customers) and (scd_multi_active == 0),
+                observed_value=f"silver={silver_customers},scd_current={scd_current},multi={scd_multi_active}",
+                expected_rule="scd_current == silver_customers and multi_active == 0",
+            )
+        )
+
+        watermark_count = int(
+            (db.fetch_one(conn, "SELECT COUNT(*) AS cnt FROM warehouse_watermarks") or {"cnt": 0})["cnt"]
+        )
+        results.append(
+            QualityCheckResult(
+                check_name="warehouse_watermarks_tracked",
+                layer="control",
+                passed=watermark_count == 4,
+                observed_value=str(watermark_count),
+                expected_rule="watermark_entities == 4",
+            )
+        )
+
         for check in results:
             db.execute(
                 conn,

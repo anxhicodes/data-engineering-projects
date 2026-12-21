@@ -51,6 +51,14 @@ class TestCLI(unittest.TestCase):
             status_payload = json.loads(status_out.getvalue())
             self.assertEqual(len(status_payload["runs"]), 1)
             self.assertEqual(status_payload["runs"][0]["status"], "succeeded")
+            self.assertEqual(len(status_payload["watermarks"]), 4)
+
+            history_out = io.StringIO()
+            with contextlib.redirect_stdout(history_out):
+                code = main(["--database-url", db_url, "query", "--mart", "customer_history"])
+            self.assertEqual(code, 0)
+            history_rows = json.loads(history_out.getvalue())
+            self.assertEqual(len(history_rows), 6)
 
 
 if __name__ == "__main__":

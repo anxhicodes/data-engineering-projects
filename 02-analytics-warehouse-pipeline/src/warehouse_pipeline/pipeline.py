@@ -1,4 +1,4 @@
-"""End-to-end Bronze -> Silver -> Gold warehouse orchestrator with run audit logging."""
+"""End-to-end Bronze -> Silver -> Gold warehouse orchestrator with watermark and audit logging."""
 
 from __future__ import annotations
 
@@ -12,7 +12,13 @@ from .bronze import ingest_bronze_feeds
 from .db import DatabaseManager
 from .gold import GoldBuildResult, build_gold_marts
 from .quality import QualityReport, run_quality_checks
-from .silver import SilverLoadResult, build_silver_layer
+from .silver import (
+    SilverLoadResult,
+    advance_watermarks,
+    build_silver_layer,
+    get_watermarks,
+    restore_watermarks,
+)
 
 
 @dataclass(frozen=True)
@@ -21,6 +27,7 @@ class PipelineRunSummary:
 
     run_id: str
     status: str
+    incremental: bool
     bronze_inserted: dict[str, int]
     silver: SilverLoadResult
     gold: GoldBuildResult
@@ -30,6 +37,7 @@ class PipelineRunSummary:
         return {
             "run_id": self.run_id,
             "status": self.status,
+            "incremental": self.incremental,
             "bronze_inserted": self.bronze_inserted,
             "silver": {
                 "customers": self.silver.customers,
@@ -37,6 +45,7 @@ class PipelineRunSummary:
                 "order_items": self.silver.order_items,
                 "refunds": self.silver.refunds,
                 "rejected": self.silver.rejected,
+                "scd2_versions_written": self.silver.scd2_versions_written,
             },
             "gold": {
                 "daily_revenue_rows": self.gold.daily_revenue_rows,
@@ -56,12 +65,14 @@ def run_medallion_pipeline(
     db: DatabaseManager,
     *,
     input_dir: str | Path,
+    incremental: bool = True,
     fail_on_quality: bool = True,
 ) -> PipelineRunSummary:
-    """Execute schema init, Bronze ingestion, Silver cleansing, Gold marts, and quality checks."""
+    """Execute schema init, Bronze ingestion, Silver cleaning, Gold marts, and quality checks."""
     db.init_schema()
     run_id = f"run-{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}-{uuid.uuid4().hex[:8]}"
     started_at = datetime.now(timezone.utc).isoformat()
+    previous_watermarks = get_watermarks(db)
 
     with db.connect() as conn:
         db.execute(
@@ -75,9 +86,24 @@ def run_medallion_pipeline(
 
     try:
         bronze_counts = ingest_bronze_feeds(db, input_dir)
-        silver_result = build_silver_layer(db, run_id=run_id)
+        silver_result = build_silver_layer(
+            db,
+            run_id=run_id,
+            incremental=incremental,
+            update_watermarks=False,
+        )
         gold_result = build_gold_marts(db)
+
+        if incremental:
+            advance_watermarks(db, run_id=run_id, advances=silver_result.watermark_advances)
+        else:
+            restore_watermarks(db, {})
+            advance_watermarks(db, run_id=run_id, advances=silver_result.watermark_advances)
+
         quality_report = run_quality_checks(db, run_id=run_id)
+        if not quality_report.all_passed and fail_on_quality:
+            restore_watermarks(db, previous_watermarks)
+
         status = "succeeded" if quality_report.all_passed else "failed_quality"
         finished_at = datetime.now(timezone.utc).isoformat()
 
@@ -107,6 +133,7 @@ def run_medallion_pipeline(
                 ),
             )
     except Exception as exc:
+        restore_watermarks(db, previous_watermarks)
         finished_at = datetime.now(timezone.utc).isoformat()
         with db.connect() as conn:
             db.execute(
@@ -123,6 +150,7 @@ def run_medallion_pipeline(
     summary = PipelineRunSummary(
         run_id=run_id,
         status=status,
+        incremental=incremental,
         bronze_inserted=bronze_counts,
         silver=silver_result,
         gold=gold_result,

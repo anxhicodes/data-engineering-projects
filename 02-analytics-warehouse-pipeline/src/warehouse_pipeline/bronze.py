@@ -101,13 +101,18 @@ def _read_csv_rows(csv_path: Path, expected_columns: tuple[str, ...]) -> list[di
         return rows
 
 
-def ingest_bronze_feeds(db: DatabaseManager, input_dir: str | Path) -> dict[str, int]:
+def ingest_bronze_feeds(
+    db: DatabaseManager,
+    input_dir: str | Path,
+    *,
+    ingested_at: str | None = None,
+) -> dict[str, int]:
     """Ingest raw CSV feeds into Bronze tables idempotently by SHA-256 record_hash."""
     base_dir = Path(input_dir)
     if not base_dir.exists():
         raise FileNotFoundError(f"Input feed directory not found: {base_dir}")
 
-    ingested_at = datetime.now(timezone.utc).isoformat()
+    batch_ingested_at = ingested_at or datetime.now(timezone.utc).isoformat()
     counts: dict[str, int] = {}
 
     with db.connect() as conn:
@@ -129,7 +134,7 @@ def ingest_bronze_feeds(db: DatabaseManager, input_dir: str | Path) -> dict[str,
                     rec_hash,
                     *[row[col] for col in spec.columns],
                     spec.filename,
-                    ingested_at,
+                    batch_ingested_at,
                     payload_json,
                 )
                 cur = db.execute(conn, sql, params)

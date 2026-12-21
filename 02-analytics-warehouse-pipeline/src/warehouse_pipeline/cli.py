@@ -8,6 +8,7 @@ import json
 
 from .config import WarehouseSettings
 from .db import DatabaseManager
+from .export import MART_QUERIES, export_mart, query_mart_rows
 from .pipeline import run_medallion_pipeline
 from .quality import run_quality_checks
 
@@ -37,6 +38,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Directory containing raw CSV operational feeds.",
     )
     run_parser.add_argument(
+        "--full-refresh",
+        action="store_true",
+        help="Rebuild Silver state, SCD2 history, and watermarks from all Bronze rows.",
+    )
+    run_parser.add_argument(
         "--allow-quality-failure",
         action="store_true",
         help="Return exit code 0 even if a quality gate check fails.",
@@ -44,17 +50,39 @@ def build_parser() -> argparse.ArgumentParser:
 
     query_parser = subparsers.add_parser(
         "query",
-        help="Inspect materialized Gold marts or quarantined Silver records.",
+        help="Inspect materialized Gold marts, SCD2 history, watermarks, or quarantined rows.",
     )
     query_parser.add_argument(
         "--mart",
-        choices=("daily_revenue", "customer_ltv", "category_performance", "rejected"),
+        choices=tuple(MART_QUERIES.keys()),
         default="daily_revenue",
-        help="Gold mart or quarantine table to query.",
+        help="Gold mart or control/history view to query.",
+    )
+
+    export_parser = subparsers.add_parser(
+        "export",
+        help="Export a Gold mart, SCD2 customer history, or audit view to CSV or JSON.",
+    )
+    export_parser.add_argument(
+        "--mart",
+        choices=tuple(MART_QUERIES.keys()),
+        default="daily_revenue",
+        help="Warehouse mart or view to export.",
+    )
+    export_parser.add_argument(
+        "--format",
+        choices=("csv", "json"),
+        default="csv",
+        help="Output file format.",
+    )
+    export_parser.add_argument(
+        "--output",
+        required=True,
+        help="Destination file path for exported output.",
     )
 
     subparsers.add_parser("quality-check", help="Run warehouse quality assertions on current state.")
-    subparsers.add_parser("status", help="Display recent warehouse runs and quality check results.")
+    subparsers.add_parser("status", help="Display recent warehouse runs, watermarks, and quality checks.")
 
     return parser
 
@@ -75,6 +103,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         summary = run_medallion_pipeline(
             db,
             input_dir=args.input_dir,
+            incremental=not args.full_refresh,
             fail_on_quality=not args.allow_quality_failure,
         )
         print(json.dumps(summary.to_dict(), indent=2))
@@ -97,24 +126,34 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0 if report.all_passed else 1
 
     if args.command == "query":
-        query_map = {
-            "daily_revenue": "SELECT * FROM gold_daily_revenue ORDER BY order_date ASC",
-            "customer_ltv": "SELECT * FROM gold_customer_ltv ORDER BY net_ltv_cents DESC, customer_id ASC",
-            "category_performance": "SELECT * FROM gold_category_performance ORDER BY gross_sales_cents DESC",
-            "rejected": "SELECT entity_name, record_key, rejection_reason, rejected_at FROM silver_rejected_records ORDER BY id ASC",
-        }
-        with db.connect() as conn:
-            rows = db.fetch_all(conn, query_map[args.mart])
+        rows = query_mart_rows(db, args.mart)
         print(json.dumps(rows, indent=2))
+        return 0
+
+    if args.command == "export":
+        result = export_mart(db, mart=args.mart, output_path=args.output, fmt=args.format)
+        print(json.dumps(result.to_dict(), indent=2))
         return 0
 
     if args.command == "status":
         with db.connect() as conn:
             runs = db.fetch_all(conn, "SELECT * FROM warehouse_runs ORDER BY id DESC LIMIT 10")
-            checks = db.fetch_all(
-                conn, "SELECT * FROM warehouse_quality_checks ORDER BY id DESC LIMIT 16"
+            watermarks = db.fetch_all(
+                conn, "SELECT * FROM warehouse_watermarks ORDER BY entity_name ASC"
             )
-        print(json.dumps({"runs": runs, "recent_quality_checks": checks}, indent=2))
+            checks = db.fetch_all(
+                conn, "SELECT * FROM warehouse_quality_checks ORDER BY id DESC LIMIT 20"
+            )
+        print(
+            json.dumps(
+                {
+                    "runs": runs,
+                    "watermarks": watermarks,
+                    "recent_quality_checks": checks,
+                },
+                indent=2,
+            )
+        )
         return 0
 
     return 1
