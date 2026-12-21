@@ -1,0 +1,143 @@
+"""Weather data extractors supporting Open-Meteo HTTP API and local JSON fixtures."""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+import json
+from pathlib import Path
+import time
+from typing import Any, Callable, Protocol
+from urllib.error import HTTPError, URLError
+from urllib.parse import urlencode
+from urllib.request import Request, urlopen
+
+from .models import LocationConfig, RawWeatherPayload, SchemaValidationError
+
+
+class ExtractionError(RuntimeError):
+    """Raised when upstream extraction fails after exhausting retries."""
+
+
+class WeatherSource(Protocol):
+    """Protocol implemented by live and fixture weather extractors."""
+
+    def fetch(self, location: LocationConfig) -> RawWeatherPayload:
+        """Extract raw weather payload for the given location."""
+
+
+class OpenMeteoClient:
+    """HTTP client fetching hourly weather forecasts from the Open-Meteo API."""
+
+    _HOURLY_FIELDS = (
+        "temperature_2m",
+        "relative_humidity_2m",
+        "precipitation",
+        "wind_speed_10m",
+        "weather_code",
+    )
+
+    def __init__(
+        self,
+        *,
+        base_url: str = "https://api.open-meteo.com/v1/forecast",
+        timeout_seconds: float = 10.0,
+        max_retries: int = 2,
+        backoff_seconds: float = 0.5,
+        transport: Callable[[str, float], bytes] | None = None,
+    ) -> None:
+        self._base_url = base_url
+        self._timeout_seconds = timeout_seconds
+        self._max_retries = max_retries
+        self._backoff_seconds = backoff_seconds
+        self._transport = transport or self._default_transport
+
+    @staticmethod
+    def _default_transport(url: str, timeout: float) -> bytes:
+        request = Request(url, headers={"User-Agent": "weather-etl-pipeline/0.1.0"})
+        with urlopen(request, timeout=timeout) as response:
+            status = getattr(response, "status", 200)
+            if status >= 400:
+                raise HTTPError(url, status, "Upstream HTTP error", response.headers, None)
+            return response.read()
+
+    def build_url(self, location: LocationConfig, forecast_days: int = 2) -> str:
+        """Construct the parameterized Open-Meteo request URL."""
+        params = urlencode(
+            {
+                "latitude": location.latitude,
+                "longitude": location.longitude,
+                "hourly": ",".join(self._HOURLY_FIELDS),
+                "timezone": "UTC",
+                "forecast_days": forecast_days,
+            }
+        )
+        return f"{self._base_url}?{params}"
+
+    def fetch(self, location: LocationConfig) -> RawWeatherPayload:
+        """Fetch raw JSON payload for a location with bounded retry/backoff."""
+        url = self.build_url(location)
+        last_error: Exception | None = None
+
+        for attempt in range(self._max_retries + 1):
+            try:
+                raw_bytes = self._transport(url, self._timeout_seconds)
+                parsed = json.loads(raw_bytes.decode("utf-8"))
+                if not isinstance(parsed, dict):
+                    raise SchemaValidationError("Upstream payload must be a JSON object.")
+                return RawWeatherPayload(
+                    location=location,
+                    source_name="open-meteo-api",
+                    fetched_at=datetime.now(timezone.utc),
+                    payload=parsed,
+                )
+            except (HTTPError, URLError, TimeoutError, json.JSONDecodeError) as exc:
+                last_error = exc
+                if attempt < self._max_retries and self._backoff_seconds > 0:
+                    time.sleep(self._backoff_seconds * (2**attempt))
+
+        raise ExtractionError(
+            f"Failed to extract weather data for '{location.location_key}' after "
+            f"{self._max_retries + 1} attempt(s): {last_error}"
+        )
+
+
+class FileWeatherSource:
+    """Deterministic local JSON fixture extractor for offline runs and tests."""
+
+    def __init__(self, json_path: str | Path) -> None:
+        self._path = Path(json_path)
+        raw = json.loads(self._path.read_text(encoding="utf-8"))
+        entries = raw.get("locations")
+        if not isinstance(entries, list):
+            raise SchemaValidationError("Fixture JSON must contain a 'locations' list.")
+        self._by_key: dict[str, dict[str, Any]] = {}
+        self._locations: list[LocationConfig] = []
+        for entry in entries:
+            loc = LocationConfig(
+                location_key=str(entry["location_key"]),
+                city=str(entry["city"]),
+                country_code=str(entry["country_code"]),
+                latitude=float(entry["latitude"]),
+                longitude=float(entry["longitude"]),
+            )
+            self._locations.append(loc)
+            self._by_key[loc.location_key] = entry
+
+    @property
+    def locations(self) -> tuple[LocationConfig, ...]:
+        """Locations discovered inside the fixture file."""
+        return tuple(self._locations)
+
+    def fetch(self, location: LocationConfig) -> RawWeatherPayload:
+        """Return fixture payload matching the requested location key."""
+        entry = self._by_key.get(location.location_key)
+        if entry is None:
+            raise ExtractionError(
+                f"Location '{location.location_key}' not found in fixture '{self._path}'."
+            )
+        return RawWeatherPayload(
+            location=location,
+            source_name=f"file:{self._path.name}",
+            fetched_at=datetime.now(timezone.utc),
+            payload=entry,
+        )

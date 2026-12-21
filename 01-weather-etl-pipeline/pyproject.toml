@@ -1,0 +1,24 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "weather-etl-pipeline"
+version = "0.1.0"
+description = "Reproducible Extract-Transform-Load pipeline ingesting Open-Meteo weather data into PostgreSQL and SQLite with schema validation, idempotency, and structured logging."
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+authors = [{ name = "anxhicodes" }]
+dependencies = []
+
+[project.optional-dependencies]
+postgres = [
+    "psycopg[binary]>=3.2,<4.0",
+]
+
+[project.scripts]
+weather-etl = "weather_etl.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
