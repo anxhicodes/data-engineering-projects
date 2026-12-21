@@ -7,6 +7,7 @@ A curated collection of modular, reproducible data engineering pipelines, schema
 | # | Project | Level | Stack | Status |
 | :--- | :--- | :--- | :--- | :--- |
 | 01 | [`01-weather-etl-pipeline`](./01-weather-etl-pipeline) | Level 2 — Intermediate | Python 3.13, PostgreSQL 16, SQLite, Docker Compose, JSON Logging, `unittest` | Complete (v1.0 + CI) |
+| 02 | [`02-analytics-warehouse-pipeline`](./02-analytics-warehouse-pipeline) | Level 3 — Advanced | Python 3.13, SQL Medallion (Bronze/Silver/Gold), PostgreSQL 16, SQLite, Docker Compose, `unittest` | In Progress (v0.1 + CI) |
 
 ## Repository Conventions
 

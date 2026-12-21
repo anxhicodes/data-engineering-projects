@@ -1,0 +1,9 @@
+order_item_id,order_id,sku,product_name,category,quantity,unit_price
+ITEM-01,ORD-1001,SKU-101,Mechanical Keyboard,Hardware,1,120.00
+ITEM-02,ORD-1002,SKU-201,Cloud Backup Pro,Software,2,120.00
+ITEM-03,ORD-1003,SKU-301,USB-C Dock,Accessories,2,90.00
+ITEM-04,ORD-1004,SKU-102,Wireless Mouse,Hardware,1,95.00
+ITEM-05,ORD-1005,SKU-202,Analytics Suite License,Software,1,310.00
+ITEM-06,ORD-1006,SKU-302,Laptop Sleeve,Accessories,1,75.00
+ITEM-07,ORD-1007,SKU-103,Desk Lamp LED,Hardware,3,50.00
+ITEM-BAD,ORD-BAD-ORPHAN,SKU-999,Ghost Item,Accessories,1,60.00

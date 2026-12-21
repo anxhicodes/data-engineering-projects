@@ -76,3 +76,72 @@ jobs:
         run: |
           python -m weather_etl init-db
           python -m unittest discover -s tests -t . -v
+
+  analytics-warehouse-sqlite:
+    name: Analytics Warehouse Pipeline (Python ${{ matrix.python-version }} + SQLite)
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12", "3.13"]
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Run unit and CLI tests
+        working-directory: 02-analytics-warehouse-pipeline
+        run: python -m unittest discover -s tests -t . -v
+
+      - name: Verify CLI entrypoint
+        working-directory: 02-analytics-warehouse-pipeline
+        env:
+          PYTHONPATH: src
+        run: python -m warehouse_pipeline --help
+
+  analytics-warehouse-postgres:
+    name: Analytics Warehouse Pipeline (Python 3.13 + PostgreSQL 16)
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: ci_user
+          POSTGRES_PASSWORD: ci_password
+          POSTGRES_DB: warehouse_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U ci_user -d warehouse_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.13
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install PostgreSQL driver
+        working-directory: 02-analytics-warehouse-pipeline
+        run: pip install -r requirements.txt
+
+      - name: Initialize schema and run PostgreSQL integration tests
+        working-directory: 02-analytics-warehouse-pipeline
+        env:
+          PYTHONPATH: src
+          WAREHOUSE_DATABASE_URL: postgresql://ci_user:ci_password@localhost:5432/warehouse_ci
+          TEST_DATABASE_URL: postgresql://ci_user:ci_password@localhost:5432/warehouse_ci
+        run: |
+          python -m warehouse_pipeline init-db
+          python -m warehouse_pipeline run --input-dir examples/raw_feed
+          python -m unittest discover -s tests -t . -v

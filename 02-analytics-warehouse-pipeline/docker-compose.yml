@@ -1,0 +1,35 @@
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-warehouse_user}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: ${POSTGRES_DB:-analytics_warehouse}
+    ports:
+      - "${POSTGRES_PORT:-5433}:5432"
+    volumes:
+      - warehouse_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER:-warehouse_user} -d $${POSTGRES_DB:-analytics_warehouse}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  warehouse:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      WAREHOUSE_DATABASE_URL: postgresql://${POSTGRES_USER:-warehouse_user}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@db:5432/${POSTGRES_DB:-analytics_warehouse}
+      WAREHOUSE_LOG_LEVEL: ${WAREHOUSE_LOG_LEVEL:-INFO}
+    command:
+      - sh
+      - -c
+      - python -m warehouse_pipeline init-db && python -m warehouse_pipeline run --input-dir examples/raw_feed && python -m warehouse_pipeline query --mart daily_revenue
+
+volumes:
+  warehouse_pgdata:

@@ -1,0 +1,8 @@
+customer_id,email,full_name,country,signup_date,segment_hint,updated_at
+CUST-001,alice@example.com,Alice Hoxha,AL,2026-01-10,standard,2026-12-01T10:00:00Z
+CUST-002, bob@example.com ,Bob Krasniqi,xk,2026-02-14,premium,2026-12-01T11:00:00Z
+CUST-002,bob@example.com,Bob Krasniqi,XK,2026-02-14,vip,2026-12-10T09:30:00Z
+CUST-003,clara@example.com,Clara Mueller,de,2026-03-05,standard,2026-12-02T12:15:00Z
+CUST-004,david@example.com,David Conti,it,2026-04-20,standard,2026-12-03T14:00:00Z
+CUST-005,elena@example.com,Elena Novak,AT,2026-05-12,premium,2026-12-04T08:45:00Z
+,invalid_no_id@example.com,Missing Id,AL,2026-06-01,standard,2026-12-05T10:00:00Z
