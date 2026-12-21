@@ -1,0 +1,39 @@
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-weather_user}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: ${POSTGRES_DB:-weather_etl}
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER:-weather_user} -d $${POSTGRES_DB:-weather_etl}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  etl:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      WEATHER_ETL_DATABASE_URL: postgresql://${POSTGRES_USER:-weather_user}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@db:5432/${POSTGRES_DB:-weather_etl}
+      WEATHER_ETL_LOG_LEVEL: ${WEATHER_ETL_LOG_LEVEL:-INFO}
+      WEATHER_ETL_TIMEOUT_SECONDS: ${WEATHER_ETL_TIMEOUT_SECONDS:-10}
+      WEATHER_ETL_MAX_RETRIES: ${WEATHER_ETL_MAX_RETRIES:-2}
+    volumes:
+      - ./outputs:/app/outputs
+    command:
+      - sh
+      - -c
+      - python -m weather_etl init-db && python -m weather_etl run --input-file examples/open_meteo_sample.json && python -m weather_etl summary
+
+volumes:
+  pgdata:

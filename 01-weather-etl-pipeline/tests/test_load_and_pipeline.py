@@ -1,6 +1,7 @@
 """Integration tests for idempotent loading, upsert updates, and pipeline fault isolation."""
 
 from datetime import datetime, timezone
+import csv
 import io
 import json
 import os
@@ -8,11 +9,13 @@ from pathlib import Path
 import tempfile
 import unittest
 
+from weather_etl.export import export_analytics
 from weather_etl.extract import ExtractionError, FileWeatherSource
 from weather_etl.load import WeatherRepository
 from weather_etl.logging_utils import configure_logging
-from weather_etl.models import LocationConfig, RawWeatherPayload, RunStatus
+from weather_etl.models import LocationConfig, QualityStatus, RawWeatherPayload, RunStatus
 from weather_etl.pipeline import WeatherETLPipeline
+from weather_etl.quality import run_quality_checks
 
 SAMPLE_JSON = Path(__file__).resolve().parent.parent / "examples" / "open_meteo_sample.json"
 
@@ -51,6 +54,7 @@ class TestLoadAndPipeline(unittest.TestCase):
                 cur = conn.cursor()
                 cur.execute("DELETE FROM hourly_weather_observations")
                 cur.execute("DELETE FROM pipeline_runs")
+                cur.execute("DELETE FROM quality_checks")
                 cur.execute("DELETE FROM locations")
 
     def tearDown(self) -> None:
@@ -114,6 +118,120 @@ class TestLoadAndPipeline(unittest.TestCase):
         runs = self.repo.list_recent_runs(limit=5)
         self.assertEqual(runs[0]["status"], "partial")
         self.assertIn("missing-xx", runs[0]["error_summary"])
+
+    def test_backfill_date_range_and_analytics_exports(self) -> None:
+        loc = LocationConfig("tirana-al", "Tirana", "AL", 41.3275, 19.8187)
+        source = _MutableMappingSource(
+            {
+                "tirana-al": {
+                    "hourly": {
+                        "time": [
+                            "2026-12-19T10:00",
+                            "2026-12-20T10:00",
+                            "2026-12-20T11:00",
+                            "2026-12-21T10:00",
+                        ],
+                        "temperature_2m": [10.0, 12.0, 14.0, 16.0],
+                        "relative_humidity_2m": [70, 65, 60, 55],
+                        "precipitation": [0.0, 0.4, 0.2, 0.0],
+                        "wind_speed_10m": [5.0, 8.0, 9.0, 6.0],
+                        "weather_code": [1, 61, 2, 0],
+                    }
+                }
+            }
+        )
+        pipeline = WeatherETLPipeline(
+            source=source,
+            repository=self.repo,
+            logger=configure_logging(level="ERROR", stream=io.StringIO()),
+        )
+        summary = pipeline.run(
+            [loc],
+            source_name="backfill-test",
+            start_date="2026-12-20",
+            end_date="2026-12-20",
+        )
+        self.assertEqual(summary.status, RunStatus.SUCCEEDED)
+        self.assertEqual(summary.records_loaded, 2)
+
+        with tempfile.TemporaryDirectory() as export_dir:
+            csv_path = Path(export_dir) / "daily.csv"
+            csv_res = export_analytics(
+                self.repo,
+                output_path=csv_path,
+                fmt="csv",
+                dataset="daily",
+                start_date="2026-12-20",
+                end_date="2026-12-20",
+            )
+            self.assertEqual(csv_res.row_count, 1)
+            with csv_path.open("r", encoding="utf-8") as handle:
+                csv_rows = list(csv.DictReader(handle))
+            self.assertEqual(len(csv_rows), 1)
+            self.assertEqual(csv_rows[0]["observed_date"], "2026-12-20")
+            self.assertEqual(float(csv_rows[0]["avg_temp_c"]), 13.0)
+
+            json_path = Path(export_dir) / "hourly.json"
+            json_res = export_analytics(
+                self.repo,
+                output_path=json_path,
+                fmt="json",
+                dataset="hourly",
+                location_key="tirana-al",
+            )
+            self.assertEqual(json_res.row_count, 2)
+            exported = json.loads(json_path.read_text(encoding="utf-8"))
+            self.assertEqual(exported["dataset"], "hourly")
+            self.assertEqual(exported["row_count"], 2)
+
+    def test_quality_checks_detect_freshness_and_anomalies(self) -> None:
+        loc = LocationConfig("berlin-de", "Berlin", "DE", 52.52, 13.405)
+        source = _MutableMappingSource(
+            {
+                "berlin-de": {
+                    "hourly": {
+                        "time": ["2026-12-21T09:00", "2026-12-21T10:00"],
+                        "temperature_2m": [2.0, 22.0],
+                        "relative_humidity_2m": [80, 60],
+                        "precipitation": [0.0, 0.0],
+                        "wind_speed_10m": [10.0, 12.0],
+                        "weather_code": [2, 1],
+                    }
+                }
+            }
+        )
+        pipeline = WeatherETLPipeline(
+            source=source,
+            repository=self.repo,
+            logger=configure_logging(level="ERROR", stream=io.StringIO()),
+        )
+        pipeline.run([loc], source_name="quality-test")
+
+        # Stale clock and temperature jump (20°C in 1h > 15°C threshold) should fail
+        failed_report = run_quality_checks(
+            self.repo,
+            location_key="berlin-de",
+            max_age_hours=6.0,
+            max_hourly_temp_jump_c=15.0,
+            reference_time=datetime(2026, 12, 22, 12, 0, tzinfo=timezone.utc),
+        )
+        self.assertEqual(failed_report.overall_status, QualityStatus.FAILED)
+        by_name = {c.check_name: c for c in failed_report.checks}
+        self.assertEqual(by_name["data_freshness"].status, QualityStatus.FAILED)
+        self.assertEqual(by_name["temperature_jump_anomaly"].status, QualityStatus.FAILED)
+        self.assertEqual(by_name["record_hash_integrity"].status, QualityStatus.PASSED)
+
+        # Fresh clock + higher jump tolerance should pass all checks
+        passed_report = run_quality_checks(
+            self.repo,
+            location_key="berlin-de",
+            max_age_hours=12.0,
+            max_hourly_temp_jump_c=25.0,
+            reference_time=datetime(2026, 12, 21, 14, 0, tzinfo=timezone.utc),
+        )
+        self.assertEqual(passed_report.overall_status, QualityStatus.PASSED)
+        history = self.repo.list_quality_checks(limit=5)
+        self.assertEqual(len(history), 2)
 
 
 if __name__ == "__main__":

@@ -5,6 +5,7 @@ import json
 import unittest
 from urllib.error import URLError
 
+from weather_etl.config import validate_date_range
 from weather_etl.extract import ExtractionError, OpenMeteoClient
 from weather_etl.models import LocationConfig, RawWeatherPayload, SchemaValidationError
 from weather_etl.transform import (
@@ -112,6 +113,27 @@ class TestExtractAndTransform(unittest.TestCase):
         self.assertEqual(classify_comfort_band(18.0, 10.0), "mild")
         self.assertEqual(classify_comfort_band(26.0, 5.0), "warm")
         self.assertEqual(classify_comfort_band(34.0, 5.0), "hot")
+
+    def test_backfill_url_uses_archive_endpoint_and_validates_date_range(self) -> None:
+        client = OpenMeteoClient(backoff_seconds=0.0)
+        forecast_url = client.build_url(TIRANA)
+        self.assertIn("https://api.open-meteo.com/v1/forecast?", forecast_url)
+        self.assertIn("forecast_days=2", forecast_url)
+
+        archive_url = client.build_url(
+            TIRANA,
+            start_date="2026-12-01",
+            end_date="2026-12-05",
+        )
+        self.assertIn("https://archive-api.open-meteo.com/v1/archive?", archive_url)
+        self.assertIn("start_date=2026-12-01", archive_url)
+        self.assertIn("end_date=2026-12-05", archive_url)
+        self.assertNotIn("forecast_days", archive_url)
+
+        with self.assertRaises(ValueError):
+            validate_date_range("2026-12-05", "2026-12-01")
+        with self.assertRaises(ValueError):
+            validate_date_range("2026-12-05", None)
 
 
 if __name__ == "__main__":

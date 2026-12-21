@@ -21,6 +21,14 @@ class RunStatus(str, Enum):
     FAILED = "failed"
 
 
+class QualityStatus(str, Enum):
+    """Outcome classification for data-quality and freshness checks."""
+
+    PASSED = "passed"
+    WARN = "warn"
+    FAILED = "failed"
+
+
 @dataclass(frozen=True)
 class LocationConfig:
     """Configured geographic point tracked by the weather pipeline."""
@@ -83,3 +91,35 @@ class PipelineRunSummary:
     records_extracted: int
     records_loaded: int
     location_results: tuple[LocationLoadResult, ...]
+
+
+@dataclass(frozen=True)
+class ExportResult:
+    """Metadata returned after writing an analytics export file."""
+
+    output_path: str
+    fmt: str
+    dataset: str
+    row_count: int
+
+
+@dataclass(frozen=True)
+class QualityCheckResult:
+    """Single data-freshness, continuity, or anomaly check result."""
+
+    check_name: str
+    status: QualityStatus
+    message: str
+    location_key: str | None = None
+    metric_value: float | int | str | None = None
+
+
+@dataclass(frozen=True)
+class QualityReport:
+    """Aggregated data-quality report across monitored weather locations."""
+
+    check_id: str
+    checked_at: datetime
+    overall_status: QualityStatus
+    observations_inspected: int
+    checks: tuple[QualityCheckResult, ...]

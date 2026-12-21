@@ -9,8 +9,8 @@ from pathlib import Path
 import sqlite3
 from typing import Any, Iterator
 
-from .config import normalize_database_url
-from .models import HourlyWeatherRecord, LocationConfig, RunStatus
+from .config import normalize_database_url, validate_date_range
+from .models import HourlyWeatherRecord, LocationConfig, QualityReport, RunStatus
 
 
 def _utc_iso() -> str:
@@ -119,6 +119,18 @@ class WeatherRepository:
             """
             CREATE INDEX IF NOT EXISTS ix_weather_observed_date
             ON hourly_weather_observations (observed_date, location_key)
+            """,
+            """
+            CREATE TABLE IF NOT EXISTS quality_checks (
+                check_id VARCHAR(64) PRIMARY KEY,
+                checked_at TEXT NOT NULL,
+                overall_status VARCHAR(32) NOT NULL,
+                observations_inspected INTEGER NOT NULL DEFAULT 0,
+                total_checks INTEGER NOT NULL DEFAULT 0,
+                failed_checks INTEGER NOT NULL DEFAULT 0,
+                warn_checks INTEGER NOT NULL DEFAULT 0,
+                details_json TEXT NOT NULL
+            )
             """,
         )
         with self._connection() as conn:
@@ -262,9 +274,39 @@ class WeatherRepository:
             conn.cursor().executemany(query, params)
         return len(rows)
 
-    def get_daily_summary(self, *, location_key: str | None = None) -> list[dict[str, Any]]:
-        """Aggregate min/avg/max temperature and total precipitation by location and date."""
-        where_clause = "WHERE o.location_key = %s" if location_key else ""
+    def _build_observation_filters(
+        self,
+        *,
+        location_key: str | None = None,
+        start_date: str | None = None,
+        end_date: str | None = None,
+    ) -> tuple[str, list[Any]]:
+        norm_start, norm_end = validate_date_range(start_date, end_date)
+        clauses: list[str] = []
+        params: list[Any] = []
+        if location_key:
+            clauses.append("o.location_key = %s")
+            params.append(location_key)
+        if norm_start and norm_end:
+            clauses.append("o.observed_date >= %s")
+            clauses.append("o.observed_date <= %s")
+            params.extend([norm_start, norm_end])
+        where_clause = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        return where_clause, params
+
+    def get_daily_summary(
+        self,
+        *,
+        location_key: str | None = None,
+        start_date: str | None = None,
+        end_date: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """Aggregate daily weather metrics by location and UTC date."""
+        where_clause, params = self._build_observation_filters(
+            location_key=location_key,
+            start_date=start_date,
+            end_date=end_date,
+        )
         query = self._sql(
             f"""
             SELECT
@@ -276,7 +318,9 @@ class WeatherRepository:
                 ROUND(CAST(MIN(o.temperature_c) AS NUMERIC), 2) AS min_temp_c,
                 ROUND(CAST(AVG(o.temperature_c) AS NUMERIC), 2) AS avg_temp_c,
                 ROUND(CAST(MAX(o.temperature_c) AS NUMERIC), 2) AS max_temp_c,
-                ROUND(CAST(SUM(o.precipitation_mm) AS NUMERIC), 2) AS total_precip_mm
+                ROUND(CAST(SUM(o.precipitation_mm) AS NUMERIC), 2) AS total_precip_mm,
+                ROUND(CAST(AVG(o.relative_humidity_pct) AS NUMERIC), 1) AS avg_humidity_pct,
+                ROUND(CAST(MAX(o.wind_speed_kmh) AS NUMERIC), 2) AS max_wind_speed_kmh
             FROM hourly_weather_observations o
             JOIN locations l ON l.location_key = o.location_key
             {where_clause}
@@ -290,10 +334,104 @@ class WeatherRepository:
 
         with self._connection() as conn:
             cur = conn.cursor()
-            if location_key:
-                cur.execute(query, (location_key,))
-            else:
-                cur.execute(query)
+            cur.execute(query, tuple(params))
+            return [dict(row) for row in cur.fetchall()]
+
+    def get_hourly_observations(
+        self,
+        *,
+        location_key: str | None = None,
+        start_date: str | None = None,
+        end_date: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """Query normalized hourly observations ordered chronologically per location."""
+        where_clause, params = self._build_observation_filters(
+            location_key=location_key,
+            start_date=start_date,
+            end_date=end_date,
+        )
+        query = self._sql(
+            f"""
+            SELECT
+                o.location_key,
+                l.city,
+                l.country_code,
+                o.observed_at,
+                o.observed_date,
+                o.temperature_c,
+                o.relative_humidity_pct,
+                o.precipitation_mm,
+                o.wind_speed_kmh,
+                o.weather_code,
+                o.weather_condition,
+                o.comfort_band,
+                o.record_hash,
+                o.ingested_at
+            FROM hourly_weather_observations o
+            JOIN locations l ON l.location_key = o.location_key
+            {where_clause}
+            ORDER BY o.location_key ASC, o.observed_at ASC
+            """
+        )
+        with self._connection() as conn:
+            cur = conn.cursor()
+            cur.execute(query, tuple(params))
+            return [dict(row) for row in cur.fetchall()]
+
+    def record_quality_report(self, report: QualityReport) -> None:
+        """Persist a quality-check execution audit record."""
+        import json
+
+        failed_count = sum(1 for c in report.checks if c.status.value == "failed")
+        warn_count = sum(1 for c in report.checks if c.status.value == "warn")
+        details = [
+            {
+                "check_name": c.check_name,
+                "status": c.status.value,
+                "location_key": c.location_key,
+                "message": c.message,
+                "metric_value": c.metric_value,
+            }
+            for c in report.checks
+        ]
+        query = self._sql(
+            """
+            INSERT INTO quality_checks (
+                check_id, checked_at, overall_status, observations_inspected,
+                total_checks, failed_checks, warn_checks, details_json
+            )
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+            """
+        )
+        with self._connection() as conn:
+            conn.cursor().execute(
+                query,
+                (
+                    report.check_id,
+                    report.checked_at.isoformat(),
+                    report.overall_status.value,
+                    report.observations_inspected,
+                    len(report.checks),
+                    failed_count,
+                    warn_count,
+                    json.dumps(details),
+                ),
+            )
+
+    def list_quality_checks(self, limit: int = 10) -> list[dict[str, Any]]:
+        """Return recent quality-check audit runs ordered newest first."""
+        query = self._sql(
+            """
+            SELECT check_id, checked_at, overall_status, observations_inspected,
+                   total_checks, failed_checks, warn_checks, details_json
+            FROM quality_checks
+            ORDER BY checked_at DESC
+            LIMIT %s
+            """
+        )
+        with self._connection() as conn:
+            cur = conn.cursor()
+            cur.execute(query, (limit,))
             return [dict(row) for row in cur.fetchall()]
 
     def list_recent_runs(self, limit: int = 10) -> list[dict[str, Any]]:

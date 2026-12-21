@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import date
 import os
 
 from .models import LocationConfig
@@ -42,6 +43,31 @@ def normalize_database_url(raw_url: str) -> str:
     return cleaned
 
 
+def validate_date_range(
+    start_date: str | None,
+    end_date: str | None,
+) -> tuple[str | None, str | None]:
+    """Validate optional YYYY-MM-DD backfill date range parameters."""
+    if start_date is None and end_date is None:
+        return None, None
+    if not start_date or not end_date:
+        raise ValueError("Both 'start_date' and 'end_date' must be provided together.")
+
+    try:
+        parsed_start = date.fromisoformat(start_date.strip())
+        parsed_end = date.fromisoformat(end_date.strip())
+    except ValueError as exc:
+        raise ValueError(
+            f"Invalid date range ({start_date!r}, {end_date!r}); expected YYYY-MM-DD."
+        ) from exc
+
+    if parsed_start > parsed_end:
+        raise ValueError(
+            f"start_date ({parsed_start.isoformat()}) must not exceed end_date ({parsed_end.isoformat()})."
+        )
+    return parsed_start.isoformat(), parsed_end.isoformat()
+
+
 @dataclass(frozen=True)
 class Settings:
     """Runtime settings for the Weather ETL pipeline."""
@@ -51,6 +77,7 @@ class Settings:
     timeout_seconds: float = 10.0
     max_retries: int = 2
     api_base_url: str = "https://api.open-meteo.com/v1/forecast"
+    archive_api_base_url: str = "https://archive-api.open-meteo.com/v1/archive"
 
     @classmethod
     def from_env(cls) -> Settings:
@@ -63,10 +90,15 @@ class Settings:
             "WEATHER_ETL_API_BASE_URL",
             "https://api.open-meteo.com/v1/forecast",
         )
+        archive_api_base = os.getenv(
+            "WEATHER_ETL_ARCHIVE_API_BASE_URL",
+            "https://archive-api.open-meteo.com/v1/archive",
+        )
         return cls(
             database_url=normalize_database_url(raw_url),
             log_level=log_level,
             timeout_seconds=timeout,
             max_retries=max_retries,
             api_base_url=api_base,
+            archive_api_base_url=archive_api_base,
         )
